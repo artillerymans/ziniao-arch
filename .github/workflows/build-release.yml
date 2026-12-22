@@ -1,0 +1,71 @@
+name: Build Arch package and publish release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: archlinux:base-devel
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            curl \
+            git \
+            gtk3 \
+            libarchive \
+            libnotify \
+            libsecret \
+            libxss \
+            libxtst \
+            nss \
+            util-linux-libs \
+            xdg-utils
+
+      - name: Build package
+        id: package
+        shell: bash
+        run: |
+          useradd --create-home builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+
+          runuser -u builder -- bash -lc '
+            cd "$GITHUB_WORKSPACE"
+            makepkg --cleanbuild --force --noconfirm --nodeps
+          '
+
+          pkgver="$(sed -n "s/^pkgver=//p" PKGBUILD)"
+          pkgfile="$(find . -maxdepth 1 -type f -name 'ziniao-arch-*.pkg.tar.zst' -print -quit)"
+          test -n "$pkgfile"
+          sha256sum "$pkgfile" > "$pkgfile.sha256"
+          echo "pkgver=$pkgver" >> "$GITHUB_OUTPUT"
+          echo "pkgfile=$pkgfile" >> "$GITHUB_OUTPUT"
+          echo "checksum=$pkgfile.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Validate release tag
+        if: startsWith(github.ref, 'refs/tags/')
+        run: test "$GITHUB_REF_NAME" = "v${{ steps.package.outputs.pkgver }}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', steps.package.outputs.pkgver) }}
+          generate_release_notes: true
+          files: |
+            ${{ steps.package.outputs.pkgfile }}
+            ${{ steps.package.outputs.checksum }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
